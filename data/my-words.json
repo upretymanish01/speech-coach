@@ -1,3 +1,12 @@
 {
-  "words": []
+  "words": [
+    {
+      "text": "sip",
+      "added": "2026-12-08",
+      "attempts": 1,
+      "best": 83,
+      "last": 83,
+      "lastPractised": "2026-12-08"
+    }
+  ]
 }
