@@ -45,6 +45,8 @@
   @keyframes pulse{50%{opacity:.7}}
   button:disabled{opacity:.45;cursor:default}
   .status{min-height:22px;color:var(--muted);font-size:14px;margin-top:6px}
+  .status.warn{background:var(--okbg);color:var(--ok);padding:8px 12px;border-radius:10px;font-weight:600}
+  .status.err{background:var(--badbg);color:var(--bad);padding:8px 12px;border-radius:10px;font-weight:600}
   .scores{display:grid;grid-template-columns:150px 1fr;gap:20px;align-items:center;margin-top:18px;padding-top:18px;border-top:1px solid var(--line)}
   @media (max-width:520px){.scores{grid-template-columns:1fr}}
   .ring{width:140px;height:140px;border-radius:50%;display:grid;place-items:center;position:relative}
@@ -468,7 +470,7 @@ function speechConfig(){
   sc.speechRecognitionLanguage = "en-US";
   return sc;
 }
-function setStatus(t){ $("status").textContent=t; }
+function setStatus(t,kind){ const el=$("status"); el.textContent=t; el.className="status"+(kind&&t?" "+kind:""); }
 
 /* ---- Listen (TTS) ---- */
 async function speak(rate){
@@ -499,31 +501,40 @@ $("bListen").onclick=()=>speak(0);
 $("bSlow").onclick=()=>speak(-1);
 
 /* ---- Record + assess ---- */
+let activeRec=null, recTimer=null, finishRec=null;
 $("bRec").onclick=async()=>{
-  if(busy) return;
+  if(busy){ // second click = stop
+    if(activeRec){ try{activeRec.close();}catch(e){} activeRec=null; }
+    if(finishRec) finishRec(); setStatus("Stopped. Select Record & score to try again.", "warn"); return;
+  }
   if(!hasKey()){ show("settings"); $("setStatus").textContent="Add your key and region first."; return; }
-  const c=current(); if(c.empty){ $("customText").focus(); return; } busy=true;
-  const btn=$("bRec"); btn.classList.add("rec"); btn.textContent="● Listening… speak now";
-  setStatus("Say: \""+c.text+"\". It stops automatically when you pause.");
+  const c=current(); if(c.empty){ $("customText").focus(); return; }
   $("results").innerHTML="";
 
-  // parallel local recording so you can hear yourself
-  let mr=null, chunks=[], stream=null;
-  try{
-    stream=await navigator.mediaDevices.getUserMedia({audio:true});
-    mr=new MediaRecorder(stream); mr.ondataavailable=e=>chunks.push(e.data); mr.start();
-  }catch(e){ /* recognition will report mic problems */ }
+  // 1. Open the microphone once and share it between Azure and your own recording
+  let stream;
+  try{ stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}}); }
+  catch(e){ setStatus("Can't use the microphone: "+(e.name==="NotAllowedError"?"permission was blocked. Click the 🔒 icon next to the address and allow Microphone, then reload.":e.message), "err"); return; }
 
-  const finish=()=>{
-    busy=false; btn.classList.remove("rec"); btn.textContent="● Record & score";
-    if(mr&&mr.state!=="inactive"){ mr.onstop=()=>{ myAudioUrl=URL.createObjectURL(new Blob(chunks,{type:mr.mimeType})); $("bMine").disabled=false; stream.getTracks().forEach(t=>t.stop()); }; mr.stop(); }
-    else if(stream) stream.getTracks().forEach(t=>t.stop());
+  busy=true;
+  const btn=$("bRec"); btn.classList.add("rec"); btn.textContent="■ Listening… (click to stop)";
+  setStatus("Say: \""+c.text+"\". It stops by itself when you pause.");
+  let mr=null, chunks=[];
+  try{ mr=new MediaRecorder(stream); mr.ondataavailable=e=>{ if(e.data.size) chunks.push(e.data); }; mr.start(); }catch(e){ mr=null; }
+
+  let done=false;
+  finishRec=()=>{
+    if(done) return; done=true; busy=false; clearTimeout(recTimer); activeRec=null; finishRec=null;
+    btn.classList.remove("rec"); btn.textContent="● Record & score";
+    const stopTracks=()=>stream.getTracks().forEach(t=>t.stop());
+    if(mr&&mr.state!=="inactive"){ mr.onstop=()=>{ if(chunks.length){ myAudioUrl=URL.createObjectURL(new Blob(chunks,{type:mr.mimeType})); $("bMine").disabled=false; } stopTracks(); }; mr.stop(); }
+    else stopTracks();
   };
 
   try{
     const sc=speechConfig();
-    const ac=SpeechSDK.AudioConfig.fromDefaultMicrophoneInput();
-    const rec=new SpeechSDK.SpeechRecognizer(sc,ac);
+    const ac=SpeechSDK.AudioConfig.fromStreamInput(stream);
+    const rec=new SpeechSDK.SpeechRecognizer(sc,ac); activeRec=rec;
     const pa=new SpeechSDK.PronunciationAssessmentConfig(c.text,
       SpeechSDK.PronunciationAssessmentGradingSystem.HundredMark,
       SpeechSDK.PronunciationAssessmentGranularity.Phoneme, true);
@@ -531,20 +542,31 @@ $("bRec").onclick=async()=>{
     pa.nbestPhonemeCount=5;
     pa.enableProsodyAssessment=true;
     pa.applyTo(rec);
+    // safety net: never leave the button stuck
+    recTimer=setTimeout(()=>{ if(done) return; try{rec.close();}catch(e){} finishRec(); setStatus("No result from Azure after 20 seconds. Check your internet connection, then try again, pausing for a second after you speak.", "err"); },20000);
     rec.recognizeOnceAsync(r=>{
-      rec.close(); finish();
-      if(r.reason===SpeechSDK.ResultReason.RecognizedSpeech){
-        const json=JSON.parse(r.properties.getProperty(SpeechSDK.PropertyId.SpeechServiceResponse_JsonResult));
-        setStatus("");
-        handleResult(c,json);
-      } else if(r.reason===SpeechSDK.ResultReason.NoMatch){
-        setStatus("I didn't catch that. Move closer to the microphone and try again.");
-      } else if(r.reason===SpeechSDK.ResultReason.Canceled){
-        const d=SpeechSDK.CancellationDetails.fromResult(r);
-        setStatus("Azure error: "+(d.errorDetails||d.reason)+". Check your key and region in Settings.");
-      }
-    }, err=>{ rec.close(); finish(); setStatus("Error: "+err); });
-  }catch(e){ finish(); setStatus("Error: "+e.message); }
+      if(done) return;
+      try{ rec.close(); }catch(e){}
+      finishRec();
+      try{
+        if(r.reason===SpeechSDK.ResultReason.RecognizedSpeech){
+          const raw=r.properties.getProperty(SpeechSDK.PropertyId.SpeechServiceResponse_JsonResult);
+          const json=raw?JSON.parse(raw):null;
+          if(!json||!json.NBest||!json.NBest[0]){ setStatus("Azure heard \""+(r.text||"")+"\" but sent no scores. Try again.", "warn"); return; }
+          setStatus(r.text?"Azure heard: \""+r.text+"\"":"");
+          handleResult(c,json);
+        } else if(r.reason===SpeechSDK.ResultReason.NoMatch){
+          setStatus("Azure couldn't hear any words. Speak a little louder and closer to the microphone, then pause for a second at the end. Select ▶ My voice to check your recording.", "warn");
+        } else if(r.reason===SpeechSDK.ResultReason.Canceled){
+          const d=SpeechSDK.CancellationDetails.fromResult(r);
+          const why=d.errorDetails||String(d.reason);
+          setStatus("Azure error: "+why+(/401|403|auth|subscription|key/i.test(why)?". Your key or region is probably wrong. Check them in Settings.":""), "err");
+        } else {
+          setStatus("Unexpected result from Azure (reason "+r.reason+"). Please try again.", "warn");
+        }
+      }catch(e){ setStatus("Something went wrong showing your result: "+e.message, "err"); console.error(e); }
+    }, err=>{ if(done) return; try{rec.close();}catch(e){} finishRec(); setStatus("Error from Azure: "+err, "err"); });
+  }catch(e){ finishRec(); setStatus("Error: "+e.message, "err"); }
 };
 $("bMine").onclick=()=>{ if(myAudioUrl) new Audio(myAudioUrl).play(); };
 
