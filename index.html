@@ -76,6 +76,8 @@
   .custom{display:flex;gap:8px;margin-top:12px}
   .custom input{flex:1;padding:8px 10px;border:1px solid var(--line);border-radius:8px;min-width:0}
   .banner{background:var(--okbg);border:1px solid #f0dca9;border-radius:12px;padding:12px 14px;margin-bottom:16px;font-size:14px}
+  .del{background:none;border:0;color:var(--muted);cursor:pointer;font-size:13px;margin-left:6px;padding:2px 4px;border-radius:5px}
+  .del:hover{background:var(--badbg);color:var(--bad)}
   .kbd{font-family:ui-monospace,monospace;background:var(--bg);padding:1px 6px;border-radius:5px;font-size:13px}
 </style>
 </head>
@@ -101,9 +103,10 @@
         <select id="deckSel"></select>
         <div class="list" id="itemList"></div>
         <div class="custom">
-          <input id="customText" placeholder="Type any word or sentence…">
-          <button class="btn" id="customGo">Use</button>
+          <input id="customText" placeholder="Add a new word or sentence…">
+          <button class="btn" id="customGo">Add</button>
         </div>
+        <div class="note" id="syncStatus" style="margin-top:8px"></div>
       </div>
 
       <div class="panel" id="card">
@@ -158,12 +161,16 @@
           <option value="en-AU-WilliamNeural">Australian English (William)</option>
         </select>
       </div>
+      <h3>Save My words to GitHub</h3>
+      <div class="field"><label for="sGhToken">GitHub token</label><input id="sGhToken" type="password" placeholder="github_pat_…" autocomplete="off"></div>
+      <div class="field"><label for="sGhRepo">Repository</label><input id="sGhRepo" placeholder="upretymanish01/speech-coach"></div>
+      <p class="note">Create the token at github.com → Settings → Developer settings → <b>Fine-grained tokens</b> → Generate new token. Set <b>Repository access</b> to <i>Only select repositories</i> and choose <span class="kbd">speech-coach</span>. Under <b>Permissions</b>, set <b>Contents</b> to <b>Read and write</b>. Without a token, My words are still shown and saved on this device. Your repo is public, so anyone can see your word list (but not your keys).</p>
       <div class="row">
         <button class="btn primary" id="bSave">Save</button>
         <button class="btn" id="bTest">Test connection</button>
       </div>
       <div class="status" id="setStatus"></div>
-      <p class="note">Your key is saved only in this browser on this computer. It isn't stored in the file and isn't sent anywhere except Microsoft Azure.</p>
+      <p class="note">Your keys are saved only in this browser on this device. They're never stored in the code. The Azure key goes only to Microsoft Azure, and the GitHub token goes only to GitHub.</p>
 
       <h3>How to get a key (about 5 minutes)</h3>
       <ol>
@@ -317,15 +324,23 @@ let cfg = store.get("csc_cfg",{key:"",region:"australiaeast",voice:"en-US-AvaMul
 let hist = store.get("csc_hist",{words:{},sounds:{}});
 
 /* ---------------- STATE ---------------- */
-let deckIdx = 0, itemIdx = 0, custom = null;
+let deckIdx = 0, itemIdx = 0, custom = null; // deckIdx 0 = My words (set after load)
 let myAudioUrl = null, busy = false;
 const ttsCache = {};
 const $ = id => document.getElementById(id);
 
+/* ---- My words: synced to GitHub (data/my-words.json) ---- */
+let myWords = store.get("csc_mywords",{words:[]});
+const MY = {name:"★ My words", tip:"Words you added. They're saved to GitHub, so every device sees the same list."};
+function decks(){
+  MY.items = myWords.words.map(w=>[w.text,null,null,w.attempts?`practised ${w.attempts}× · best ${w.best} · last ${w.lastPractised}`:`added ${w.added}`]);
+  return [MY, ...DECKS];
+}
 function current(){
   if(custom) return {text:custom,syl:null,stress:null,hint:"Your own text",deck:"Custom"};
-  const d=DECKS[deckIdx], it=d.items[itemIdx];
-  return {text:it[0],syl:it[1],stress:it[2],hint:it[3],deck:d.name,tip:d.tip};
+  const d=decks()[deckIdx], it=d.items[itemIdx];
+  if(!it) return {text:"Add your first word below ↓",syl:null,stress:null,hint:"",deck:d.name,tip:d.tip,empty:true};
+  return {text:it[0],syl:it[1],stress:it[2],hint:it[3],deck:d.name,tip:d.tip,mine:deckIdx===0};
 }
 const cls = s => s==null?"n":s>=80?"g":s>=60?"o":"b";
 const col = s => s>=80?"var(--good)":s>=60?"var(--ok)":"var(--bad)";
@@ -342,16 +357,20 @@ function show(v){
 
 /* ---------------- UI: PRACTICE ---------------- */
 function renderDecks(){
-  $("deckSel").innerHTML = DECKS.map((d,i)=>`<option value="${i}">${esc(d.name)}</option>`).join("");
+  $("deckSel").innerHTML = decks().map((d,i)=>`<option value="${i}">${esc(d.name)}</option>`).join("");
   $("deckSel").value = deckIdx;
 }
 $("deckSel").onchange = e => { deckIdx=+e.target.value; itemIdx=0; custom=null; renderList(); renderCard(); };
 function renderList(){
-  $("itemList").innerHTML = DECKS[deckIdx].items.map((it,i)=>{
-    const h = hist.words[it[0]]; const best = h?Math.round(h.best):null;
-    return `<div class="item ${!custom&&i===itemIdx?"on":""}" data-i="${i}"><span>${esc(it[0])}</span><span class="pill ${cls(best)}">${best??"–"}</span></div>`;
+  const d=decks()[deckIdx];
+  $("itemList").innerHTML = (d.items.length? "" : `<p class="note" style="padding:0 10px">No words yet. Type one below and select <b>Add</b>.</p>`) + d.items.map((it,i)=>{
+    const h = hist.words[it[0]]; const mw = deckIdx===0 ? myWords.words[i] : null;
+    const best = mw&&mw.best!=null ? mw.best : (h?Math.round(h.best):null);
+    const del = deckIdx===0 ? `<button class="del" data-del="${i}" title="Remove from My words">✕</button>` : "";
+    return `<div class="item ${!custom&&i===itemIdx?"on":""}" data-i="${i}"><span>${esc(it[0])}</span><span><span class="pill ${cls(best)}">${best??"–"}</span>${del}</span></div>`;
   }).join("");
-  $("itemList").querySelectorAll(".item").forEach(el=>el.onclick=()=>{itemIdx=+el.dataset.i;custom=null;renderList();renderCard();});
+  $("itemList").querySelectorAll(".item").forEach(el=>el.onclick=e=>{ if(e.target.dataset.del) return; itemIdx=+el.dataset.i;custom=null;renderList();renderCard();});
+  $("itemList").querySelectorAll("[data-del]").forEach(b=>b.onclick=()=>removeMyWord(+b.dataset.del));
 }
 function renderCard(){
   const c=current();
@@ -363,10 +382,84 @@ function renderCard(){
   $("results").innerHTML=""; $("status").textContent="";
   myAudioUrl=null; $("bMine").disabled=true;
 }
-$("bPrev").onclick=()=>{ if(custom){custom=null;} else itemIdx=(itemIdx-1+DECKS[deckIdx].items.length)%DECKS[deckIdx].items.length; renderList(); renderCard(); };
-$("bNext").onclick=()=>{ if(custom){custom=null;} else itemIdx=(itemIdx+1)%DECKS[deckIdx].items.length; renderList(); renderCard(); };
-$("customGo").onclick=()=>{ const t=$("customText").value.trim(); if(!t) return; custom=t; renderList(); renderCard(); };
+const deckLen = () => Math.max(1, decks()[deckIdx].items.length);
+$("bPrev").onclick=()=>{ if(custom){custom=null;} else itemIdx=(itemIdx-1+deckLen())%deckLen(); renderList(); renderCard(); };
+$("bNext").onclick=()=>{ if(custom){custom=null;} else itemIdx=(itemIdx+1)%deckLen(); renderList(); renderCard(); };
+$("customGo").onclick=()=>{
+  const t=$("customText").value.trim().replace(/\s+/g," "); if(!t) return;
+  let i=myWords.words.findIndex(w=>w.text.toLowerCase()===t.toLowerCase());
+  if(i<0){ myWords.words.push({text:t,added:today(),attempts:0,best:null,last:null,lastPractised:null}); i=myWords.words.length-1; saveMyWords(`Add word: ${t}`, true); }
+  $("customText").value=""; custom=null; deckIdx=0; itemIdx=i; renderDecks(); renderList(); renderCard();
+};
 $("customText").onkeydown=e=>{ if(e.key==="Enter") $("customGo").click(); };
+
+/* ---------------- GITHUB SYNC ---------------- */
+const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
+const GH_PATH = "data/my-words.json";
+function ghRepo(){ return (cfg.ghRepo||"upretymanish01/speech-coach").trim(); }
+function setSync(t){ $("syncStatus").textContent=t; }
+const b64dec = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g,"")),c=>c.charCodeAt(0)));
+const b64enc = s => { const b=new TextEncoder().encode(s); let bin=""; b.forEach(x=>bin+=String.fromCharCode(x)); return btoa(bin); };
+async function ghGet(){
+  const h={Accept:"application/vnd.github+json"}; if(cfg.ghToken) h.Authorization="Bearer "+cfg.ghToken.trim();
+  const r=await fetch(`https://api.github.com/repos/${ghRepo()}/contents/${GH_PATH}?ref=main&t=${Date.now()}`,{headers:h,cache:"no-store"});
+  if(r.status===404) return {sha:null,data:{words:[]}};
+  if(!r.ok) throw new Error("GitHub "+r.status);
+  const j=await r.json(); return {sha:j.sha,data:JSON.parse(b64dec(j.content))};
+}
+let removed = new Set();
+function mergeWords(remote, local){
+  const map=new Map();
+  (remote.words||[]).forEach(w=>{ if(!removed.has(w.text.toLowerCase())) map.set(w.text.toLowerCase(),{...w}); });
+  (local.words||[]).forEach(w=>{
+    const k=w.text.toLowerCase(), r=map.get(k);
+    if(!r){ map.set(k,{...w}); return; }
+    const newer = (w.lastPractised||"") >= (r.lastPractised||"") ? w : r;
+    map.set(k,{text:r.text, added:[r.added,w.added].filter(Boolean).sort()[0], attempts:Math.max(r.attempts||0,w.attempts||0),
+      best:Math.max(r.best??-1,w.best??-1)<0?null:Math.max(r.best??-1,w.best??-1), last:newer.last, lastPractised:newer.lastPractised});
+  });
+  return {words:[...map.values()]};
+}
+async function loadMyWords(){
+  try{
+    const {data}=await ghGet();
+    myWords = mergeWords(data, myWords); store.set("csc_mywords",myWords);
+    renderDecks(); renderList(); if(deckIdx===0) renderCard();
+    setSync(`My words: ${myWords.words.length} loaded from GitHub.`);
+  }catch(e){ setSync("Couldn't load My words from GitHub (showing the copy saved on this device)."); }
+}
+let saveTimer=null, saving=false, saveMsg="Update My words";
+function saveMyWords(msg, now){
+  store.set("csc_mywords",myWords); saveMsg=msg||saveMsg;
+  if(!cfg.ghToken){ setSync("Saved on this device only. Add a GitHub token in Settings to save to GitHub."); return; }
+  clearTimeout(saveTimer); saveTimer=setTimeout(pushMyWords, now?0:8000);
+  if(!now) setSync("Will save to GitHub in a few seconds…");
+}
+async function pushMyWords(retry){
+  if(saving){ saveTimer=setTimeout(pushMyWords,2000); return; }
+  saving=true; setSync("Saving to GitHub…");
+  try{
+    const {sha,data}=await ghGet();
+    myWords=mergeWords(data,myWords); store.set("csc_mywords",myWords);
+    const body={message:saveMsg, content:b64enc(JSON.stringify(myWords,null,2)+"\n"), branch:"main"}; if(sha) body.sha=sha;
+    const r=await fetch(`https://api.github.com/repos/${ghRepo()}/contents/${GH_PATH}`,{method:"PUT",headers:{Accept:"application/vnd.github+json",Authorization:"Bearer "+cfg.ghToken.trim(),"Content-Type":"application/json"},body:JSON.stringify(body)});
+    if((r.status===409||r.status===422)&&!retry){ saving=false; return pushMyWords(true); }
+    if(!r.ok) throw new Error(r.status===401||r.status===403?"token not allowed (check it has Contents: Read and write on this repo)":"GitHub "+r.status);
+    removed.clear(); setSync(`✓ Saved to GitHub (${myWords.words.length} words).`); renderList();
+  }catch(e){ setSync("Couldn't save to GitHub: "+e.message+". It's still saved on this device."); }
+  saving=false;
+}
+function removeMyWord(i){
+  const w=myWords.words[i]; if(!w) return;
+  removed.add(w.text.toLowerCase()); myWords.words.splice(i,1);
+  if(itemIdx>=myWords.words.length) itemIdx=Math.max(0,myWords.words.length-1);
+  saveMyWords(`Remove word: ${w.text}`, true); renderList(); renderCard();
+}
+function recordMyWordAttempt(text, score){
+  const w=myWords.words.find(x=>x.text.toLowerCase()===text.toLowerCase()); if(!w) return;
+  const s=Math.round(score); w.attempts=(w.attempts||0)+1; w.last=s; w.best=Math.max(w.best??0,s); w.lastPractised=today();
+  saveMyWords(`Practised: ${w.text} (${s})`, false); renderList();
+}
 
 /* ---------------- AZURE HELPERS ---------------- */
 const hasKey = () => !!(cfg.key && cfg.region && window.SpeechSDK);
@@ -409,7 +502,7 @@ $("bSlow").onclick=()=>speak(-1);
 $("bRec").onclick=async()=>{
   if(busy) return;
   if(!hasKey()){ show("settings"); $("setStatus").textContent="Add your key and region first."; return; }
-  const c=current(); busy=true;
+  const c=current(); if(c.empty){ $("customText").focus(); return; } busy=true;
   const btn=$("bRec"); btn.classList.add("rec"); btn.textContent="● Listening… speak now";
   setStatus("Say: \""+c.text+"\". It stops automatically when you pause.");
   $("results").innerHTML="";
@@ -471,7 +564,9 @@ function handleResult(c,json){
     if(s<60 && !st.low.includes(wd.Word)){ st.low.unshift(wd.Word); st.low=st.low.slice(0,6); }
     hist.sounds[p.Phoneme]=st;
   }));
-  store.set("csc_hist",hist); renderList();
+  store.set("csc_hist",hist);
+  if(c.mine) recordMyWordAttempt(c.text, score);
+  renderList();
   $("results").innerHTML = renderResult(c,nb,pa,words);
 }
 
@@ -568,8 +663,13 @@ let resetArm=false;
 $("bReset").onclick=()=>{ if(!resetArm){ resetArm=true; $("progStatus").textContent="Select Reset again to confirm. This deletes all your progress."; setTimeout(()=>resetArm=false,4000); return; } hist={words:{},sounds:{}}; store.set("csc_hist",hist); renderProgress(); renderList(); $("progStatus").textContent="Progress reset."; };
 
 /* ---------------- SETTINGS ---------------- */
-function loadSettings(){ $("sKey").value=cfg.key; $("sRegion").value=cfg.region; $("sVoice").value=cfg.voice; $("setupBanner").style.display=cfg.key?"none":"block"; }
-$("bSave").onclick=()=>{ cfg={key:$("sKey").value.trim(),region:$("sRegion").value.trim().toLowerCase().replace(/\s+/g,""),voice:$("sVoice").value}; store.set("csc_cfg",cfg); for(const k in ttsCache) delete ttsCache[k]; loadSettings(); $("setStatus").textContent="Saved."; };
+function loadSettings(){ $("sKey").value=cfg.key; $("sRegion").value=cfg.region; $("sVoice").value=cfg.voice; $("sGhToken").value=cfg.ghToken||""; $("sGhRepo").value=cfg.ghRepo||"upretymanish01/speech-coach"; $("setupBanner").style.display=cfg.key?"none":"block"; }
+$("bSave").onclick=()=>{
+  const hadToken=!!cfg.ghToken;
+  cfg={key:$("sKey").value.trim(),region:$("sRegion").value.trim().toLowerCase().replace(/\s+/g,""),voice:$("sVoice").value,ghToken:$("sGhToken").value.trim(),ghRepo:$("sGhRepo").value.trim()||"upretymanish01/speech-coach"};
+  store.set("csc_cfg",cfg); for(const k in ttsCache) delete ttsCache[k]; loadSettings(); $("setStatus").textContent="Saved.";
+  if(cfg.ghToken && !hadToken && myWords.words.length) saveMyWords("Sync My words from this device", true);
+};
 $("bTest").onclick=()=>{
   $("bSave").click();
   if(!window.SpeechSDK){ $("setStatus").textContent="The Azure library didn't load. Check your internet connection and reload the page."; return; }
@@ -583,7 +683,8 @@ $("bTest").onclick=()=>{
 };
 
 /* ---------------- INIT ---------------- */
-renderDecks(); renderList(); renderCard(); loadSettings();
+if(!myWords.words.length) deckIdx = 1;
+renderDecks(); renderList(); renderCard(); loadSettings(); loadMyWords();
 if(!window.SpeechSDK) setStatus("The Azure library didn't load. Check your internet connection and reload the page.");
 </script>
 </body>

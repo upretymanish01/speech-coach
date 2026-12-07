@@ -27,6 +27,7 @@ On first use, open **Settings**, paste your Azure Speech key and region (for exa
 | Stress check | Estimates stress from syllable durations and compares it with the expected stressed syllable |
 | My voice | Replays your own recording |
 | Progress | Weakest sounds (average per phoneme) and best and last score per word, stored in `localStorage` |
+| ★ My words | Words you add are committed to [`data/my-words.json`](data/my-words.json) with date added, attempts, best and last score, and date last practised. They're shared across devices |
 
 ## How it works (for developers and agents)
 
@@ -37,7 +38,14 @@ On first use, open **Settings**, paste your Azure Speech key and region (for exa
 - **Own-voice playback:** a parallel `MediaRecorder` on the same microphone.
 - **Stress estimate:** the longest `Syllables[].Duration` is compared with the deck's expected stress index. It only runs for single words where Azure's syllable count matches the deck's. Azure doesn't score lexical stress directly.
 
+### My words sync
+- The file is `data/my-words.json`: `{"words":[{"text","added","attempts","best","last","lastPractised"}]}` (dates are `YYYY-MM-DD`).
+- It's read through the GitHub Contents API (public, no token needed). It's written with a fine-grained token (**Contents: Read and write** on this repo only), stored in `localStorage` (`csc_cfg.ghToken`), never in the code.
+- New and removed words are committed straight away. Practice stats are batched and committed 8 seconds after the last attempt. Each save re-reads the file and merges it first, so two devices don't overwrite each other.
+- You can also add words by editing `data/my-words.json` directly (or by asking an agent to), with `attempts: 0` and the other stats set to `null`.
+
 ### Code map (inside `index.html`)
+- `MY` / `decks()`: the ★ My words deck (index 0), built from `myWords`. Sync code is under `GITHUB SYNC`.
 - `DECKS`: practice content. Each item is `[text, syllables[], stressIndex, sayItLike]`. Pairs and sentences use `null` for syllables.
 - `SOUNDS`: IPA symbol mapped to a friendly label and a mouth tip.
 - `speak()`: TTS. `bRec.onclick`: recording and assessment. `handleResult()` / `renderResult()`: scoring UI and history. `renderProgress()`: progress view.
